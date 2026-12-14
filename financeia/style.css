@@ -1,0 +1,50 @@
+/* Los componentes propios se adaptan al ancho del panel de Streamlit. */
+.stMainBlockContainer { padding-top: 4.25rem; padding-bottom: 3rem; max-width: 1540px; }
+[data-testid="stSidebarUserContent"] { padding-top: 0; }
+[data-testid="stSidebar"] hr { margin: .65rem 0; }
+.fi-mark { display: flex; align-items: flex-end; justify-content: center; gap: 3px; width: 38px; height: 38px; padding-bottom: 8px; border-radius: 11px; background: #48e1b5; }
+.fi-mark i { width: 5px; background: #092325; border-radius: 2px; height: 9px; transform: skew(-10deg); }
+.fi-mark i:nth-child(2) { height: 15px; }
+.fi-mark i:nth-child(3) { height: 22px; }
+.st-key-chart { background: #0e1724; padding: 1.25rem; }
+.st-key-tabs [role="tablist"] { gap: 1.7rem; }
+.st-key-tabs [role="tab"] p { font-size: 0.97rem; }
+.st-key-tabs [role="tabpanel"] { padding-top: 1.4rem; }
+.fi-brand, .fi-intro, .fi-asset, .fi-date, .fi-title { display: flex; align-items: center; gap: .75rem; }
+.fi-brand { font-size: 1.63rem; font-weight: 720; letter-spacing: -.06em; margin-bottom: 1.45rem; }
+.fi-brand span, .fi-up { color: #48e1b5; }
+.fi-down { color: #ff8696; }
+.fi-neutral { color: #f5bc67; }
+.fi-kicker { color: #91a5bd; font-size: .73rem; font-weight: 650; letter-spacing: .13em; }
+.fi-intro { justify-content: space-between; flex-wrap: wrap; margin-bottom: .45rem; }
+.fi-asset h1 { margin: 0; padding: 0; font-size: 2rem; font-weight: 650; letter-spacing: -.04em; }
+.fi-ticker { color: #a6b8cf; font-size: .9rem; font-weight: 600; background: #182537; border-radius: .45rem; padding: .18rem .55rem; }
+.fi-date { color: #afbed0; font-size: .9rem; flex-wrap: wrap; }
+.fi-badge { border: 1px solid #354565; color: #b7c3ff; border-radius: 2rem; padding: .25rem .7rem; background: #19213b; font-size: .8rem; font-weight: 550; }
+.fi-badge.real { background: #0b302e; color: #62e2be; border-color: #235a53; }
+.fi-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .9rem; }
+.fi-card { background: #111c2a; border: 1px solid #263548; border-radius: 1rem; padding: 1.05rem 1.2rem; font-variant-numeric: tabular-nums; }
+.fi-card > div:first-child { font-size: .93rem; color: #b3c2d5; }
+.fi-value { font-size: clamp(1.38rem, 2vw, 2.05rem); line-height: 1.28; font-weight: 620; margin: .25rem 0; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.fi-note { color: #a4b4c9; font-size: .86rem; }
+.fi-title { font-size: 1.22rem; letter-spacing: -.018em; font-weight: 610; }
+.fi-bar { margin: .55rem 0; display: grid; grid-template-columns: 5rem 1fr 4rem; align-items: center; gap: .8rem; font-size: .95rem; }
+.fi-bar > div { background: #1d2b3c; border-radius: 5px; }
+.fi-bar i { display: block; height: .55rem; border-radius: 5px; }
+.fi-bar span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+@media (min-width: 1151px) and (max-width: 1300px) {
+    .fi-card { padding: .9rem; }
+    .fi-card > div:first-child, .fi-note { font-size: .82rem; }
+}
+@media (max-width: 1150px) {
+    .fi-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 650px) {
+    .fi-card, .st-key-chart { padding: .75rem; }
+    .fi-value { font-size: 1.23rem; }
+    .fi-cards { gap: .5rem; }
+    .fi-asset h1 { font-size: 1.7rem; }
+    .fi-date { font-size: .8rem; gap: .5rem; }
+    .st-key-tabs [role="tablist"] { gap: .75rem; }
+    .st-key-tabs [role="tab"] p { font-size: .85rem; }
+}

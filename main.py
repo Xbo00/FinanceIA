@@ -1,298 +1,348 @@
-from datetime import datetime
+"""Punto de entrada de la aplicación de Streamlit."""
 
-import matplotlib.pyplot as plt
+from datetime import date, timedelta
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
-import yfinance as yf
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+
+from financeia import ui
+from financeia.charts import equity_chart, price_chart, short_date
+from financeia.data import ASSET_OPTIONS, demo_data, load_data
+from financeia.model import SIGNAL_LABELS, analyze_market
+from financeia.portfolio import Portfolio
+
+PERIODS = {"1M": 30, "3M": 90, "6M": 180, "1A": 365}
+cached_prices = st.cache_data(ttl=3600, show_spinner=False)(load_data)
+cached_analysis = st.cache_data(max_entries=32, show_spinner=False)(analyze_market)
 
 
-ASSET_OPTIONS = {
-    "Bitcoin": "BTC-USD",
-    "Ethereum": "ETH-USD",
-    "Solana": "SOL-USD",
-    "Cardano": "ADA-USD",
-    "Binance Coin": "BNB-USD",
-    "XRP": "XRP-USD",
-}
-
-FEATURES = ["ma_7", "volatility_7", "ma_30", "ma_90", "long_trend"]
-SIGNAL_LABELS = {-1: "VENDER", 0: "ESPERAR", 1: "COMPRAR"}
+def duration(horizon):
+    return "1 día" if horizon == 1 else f"{horizon} días"
 
 
-st.set_page_config(page_title="FinanceIA", layout="wide")
-st.title("FinanceIA - Sistema de Trading IA")
+def walkthrough():
+    """Avanza el mismo reloj para todos los activos, sin exponer cierres futuros."""
+    end = date(2025, 12, 31)
+    current = st.session_state.setdefault("replay_date", date(2025, 1, 1))
+    with st.container(horizontal=True):
+        for step in (1, 7, 30):
+            if st.button(f"+{step} d", disabled=current >= end, key=f"advance_{step}"):
+                current = min(end, current + timedelta(days=step))
+                st.session_state.replay_date = current
+    st.caption(f"Simulación al {short_date(current)} · Cartera independiente")
+    return current
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_data(ticker):
-    try:
-        data = yf.Ticker(ticker).history(period="4y", interval="1d")
-    except Exception as exc:
-        raise RuntimeError(f"No se pudieron descargar datos para {ticker}: {exc}") from exc
-
-    if data.empty:
-        return pd.DataFrame()
-
-    if "Close" not in data.columns:
-        return pd.DataFrame()
-
-    data = data[["Close"]].copy()
-    data.rename(columns={"Close": "price"}, inplace=True)
-    data.dropna(inplace=True)
-    return data
-
-
-def add_indicators(data):
-    data = data.copy()
-    data["ma_7"] = data["price"].rolling(window=7).mean()
-    data["volatility_7"] = data["price"].rolling(window=7).std()
-    data["ma_30"] = data["price"].rolling(window=30).mean()
-    data["ma_90"] = data["price"].rolling(window=90).mean()
-    data["long_trend"] = data["ma_30"] - data["ma_90"]
-    return data
-
-
-def create_signal(pct_change, prediction_days):
-    if pd.isna(pct_change):
-        return None
-
-    threshold = 0.01 * prediction_days
-    if pct_change > threshold:
-        return 1
-    if pct_change < -threshold:
-        return -1
-    return 0
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def analyze_market(ticker, prediction_days):
-    data = load_data(ticker)
-    if data.empty:
-        return {"error": f"No hay datos válidos para {ticker}. Prueba a actualizar más tarde."}
-
-    indicator_data = add_indicators(data)
-    usable_data = indicator_data.dropna(subset=FEATURES).copy()
-    if len(usable_data) < 120:
-        return {"error": "No hay suficientes datos para calcular indicadores y entrenar el modelo."}
-
-    model_data = usable_data.copy()
-    model_data["future_pct_change"] = (
-        model_data["price"].shift(-prediction_days) - model_data["price"]
-    ) / model_data["price"]
-    model_data["target"] = model_data["future_pct_change"].apply(
-        lambda value: create_signal(value, prediction_days)
+def settings():
+    st.html(ui.BRAND)
+    st.html('<div class="fi-kicker">CONFIGURACIÓN</div>')
+    source = st.segmented_control(
+        "Fuente de datos",
+        ["Demo", "Yahoo Finance"],
+        default="Demo",
+        required=True,
+        width="stretch",
+        key="source",
     )
-
-    training_data = model_data.dropna(subset=FEATURES + ["future_pct_change", "target"]).copy()
-    training_data["target"] = training_data["target"].astype(int)
-
-    if len(training_data) < 100:
-        return {"error": "No hay suficientes filas de entrenamiento después de limpiar los datos."}
-
-    split_index = int(len(training_data) * 0.8)
-    train_data = training_data.iloc[:split_index]
-    test_data = training_data.iloc[split_index:]
-
-    if train_data["target"].nunique() < 2:
-        return {"error": "El tramo de entrenamiento no tiene suficientes tipos de señal."}
-
-    model = RandomForestClassifier(n_estimators=200, max_depth=5, random_state=42)
-    model.fit(train_data[FEATURES], train_data["target"])
-
-    y_test = test_data["target"]
-    predictions = model.predict(test_data[FEATURES])
-    accuracy = accuracy_score(y_test, predictions) * 100
-
-    baseline_label = int(train_data["target"].mode().iloc[0])
-    baseline_predictions = [baseline_label] * len(y_test)
-    baseline_accuracy = accuracy_score(y_test, baseline_predictions) * 100
-
-    report = classification_report(
-        y_test,
-        predictions,
-        labels=[-1, 0, 1],
-        target_names=[SIGNAL_LABELS[-1], SIGNAL_LABELS[0], SIGNAL_LABELS[1]],
-        output_dict=True,
-        zero_division=0,
+    asset = st.selectbox("Criptomoneda", list(ASSET_OPTIONS), key="asset")
+    ticker = ASSET_OPTIONS[asset]
+    horizon = st.slider("Horizonte de predicción (días)", 1, 7, 1, key="horizon")
+    fee = st.number_input(
+        "Comisión del backtest (%)",
+        min_value=0.0,
+        max_value=5.0,
+        value=0.10,
+        step=0.05,
+        help="El backtest descuenta este porcentaje al entrar y de nuevo al salir.",
     )
-    report_df = pd.DataFrame(
-        {label: report[label] for label in [SIGNAL_LABELS[-1], SIGNAL_LABELS[0], SIGNAL_LABELS[1]]}
-    ).T
-    report_df = report_df[["precision", "recall", "f1-score", "support"]]
+    cutoff = None
+    if source == "Yahoo Finance":
+        if st.button("Actualizar precios", icon=":material/refresh:", width="stretch"):
+            cached_prices.clear(ticker)
+        st.caption("Cierres diarios en UTC. Los precios se guardan en caché durante una hora.")
+    else:
+        if st.toggle(
+            "Recorrer 2025",
+            key="replay",
+            help="Avanza desde enero con precios ficticios y una cartera propia.",
+        ):
+            cutoff = walkthrough()
+        else:
+            st.caption(
+                "Esta demo usa precios ficticios. Elige Yahoo Finance para ver cierres reales."
+            )
+    st.divider()
+    return source, asset, ticker, horizon, round(fee * 100), cutoff
 
-    confusion_df = pd.DataFrame(
-        confusion_matrix(y_test, predictions, labels=[-1, 0, 1]),
-        index=[f"Real {SIGNAL_LABELS[value]}" for value in [-1, 0, 1]],
-        columns=[f"Pred {SIGNAL_LABELS[value]}" for value in [-1, 0, 1]],
+
+def market(result, days, units, horizon):
+    ui.market_summary(result, days, units)
+    with st.container(border=True, key="chart"):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.html('<div class="fi-title">Evolución del precio</div>')
+            markers = st.toggle("Señales", key="markers")
+            period = st.segmented_control(
+                "Periodo visible",
+                list(PERIODS),
+                default="6M",
+                required=True,
+                label_visibility="collapsed",
+                key="period",
+            )
+        frame = result["signals"].tail(PERIODS[period])
+        ui.plot(price_chart(frame, markers), "price")
+        if markers:
+            st.caption(
+                "Los triángulos muestran las señales de compra y venta del modelo en prueba "
+                "y en el último cierre, sin aplicar las restricciones de la cartera."
+            )
+    distribution, limits = st.columns(2, gap="large")
+    with distribution:
+        st.subheader("Distribución de la señal")
+        ui.distribution(result)
+        st.caption(
+            "Pesos del modelo en el último cierre. Estas probabilidades no están calibradas."
+        )
+    with limits:
+        st.subheader(f"Umbrales a {days}")
+        price = result["latest_price"]
+        low, high = (ui.usd(price * (1 + sign * horizon / 100)) for sign in (-1, 1))
+        st.write(f"El modelo usa un margen de ±{horizon} % sobre el último cierre.")
+        st.markdown(
+            f"**Comprar** por encima de {high} · **Vender** por debajo de {low}. "
+            "Entre ambos límites, incluidos los extremos, la clase es **Esperar**.",
+        )
+
+
+def evaluation(result, horizon, name):
+    st.subheader("Prueba cronológica")
+    st.write(
+        f"Del {short_date(result['test_start'])} al {short_date(result['test_end'])}. "
+        "La referencia siempre predice la clase más frecuente del entrenamiento."
     )
-
-    signals = usable_data.copy()
-    signals["signal"] = model.predict(signals[FEATURES])
-
-    test_eval = test_data.copy()
-    test_eval["prediction"] = predictions
-    test_eval["strategy_return"] = test_eval["future_pct_change"].where(
-        test_eval["prediction"] == 1, 0.0
+    diff = result["accuracy"] - result["baseline_accuracy"]
+    ui.cards(
+        (
+            "Acierto del modelo",
+            ui.number(result["accuracy"], 1) + " %",
+            f"{ui.number(diff, 1, signed=True)} puntos frente a la base",
+            ui.tone(diff),
+        ),
+        (
+            "Acierto de referencia",
+            ui.number(result["baseline_accuracy"], 1) + " %",
+            "Clase mayoritaria",
+            "",
+        ),
+        (
+            "Entrenamiento",
+            str(result["training_rows"]),
+            "1 fila excluida en el corte"
+            if horizon == 1
+            else f"{horizon} filas excluidas en el corte",
+            "",
+        ),
+        ("Prueba", str(result["test_rows"]), "Último 20 % etiquetado", ""),
     )
-    strategy_return = ((1 + test_eval["strategy_return"]).prod() - 1) * 100
-    market_return = ((test_eval["price"].iloc[-1] / test_eval["price"].iloc[0]) - 1) * 100
-
-    return {
-        "error": None,
-        "signals": signals,
-        "training_rows": len(training_data),
-        "test_rows": len(test_data),
-        "accuracy": accuracy,
-        "baseline_accuracy": baseline_accuracy,
-        "report_df": report_df,
-        "confusion_df": confusion_df,
-        "strategy_return": strategy_return,
-        "market_return": market_return,
-        "buy_signals": int((test_eval["prediction"] == 1).sum()),
-        "sell_signals": int((test_eval["prediction"] == -1).sum()),
-        "latest_price": float(signals["price"].iloc[-1]),
-        "latest_signal": int(signals["signal"].iloc[-1]),
-        "latest_date": signals.index[-1].strftime("%Y-%m-%d"),
-    }
-
-
-def ensure_session_state():
-    if "portfolio_units" not in st.session_state:
-        st.session_state.portfolio_units = {ticker: 0.0 for ticker in ASSET_OPTIONS.values()}
-
-    if "trade_history" not in st.session_state:
-        st.session_state.trade_history = []
-
-
-def register_trade(ticker, action, quantity, price):
-    st.session_state.trade_history.append(
-        {
-            "fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "activo": ticker,
-            "tipo": action,
-            "cantidad": round(float(quantity), 6),
-            "precio_usd": round(float(price), 6),
-            "valor_usd": round(float(quantity) * float(price), 2),
+    st.subheader("Resultados por clase")
+    report = result["report_df"].rename(
+        columns={
+            "precision": "Precisión",
+            "recall": "Sensibilidad",
+            "f1-score": "F1",
+            "support": "Casos",
         }
     )
+    report["Casos"] = report["Casos"].astype(int)
+    st.dataframe(report.round(3), width="stretch")
+    st.subheader("Matriz de confusión")
+    st.caption("Cada fila indica el movimiento observado y cada columna la predicción del modelo.")
+    st.dataframe(result["confusion_df"], width="stretch")
+    test = result["test_eval"].reset_index()
+    for col in ("prediction", "target"):
+        test[col] = test[col].map(SIGNAL_LABELS)
+    test["future_pct_change"] *= 100
+    test.columns = [
+        "Fecha",
+        "Cierre (USD)",
+        "Clase observada",
+        "Predicción",
+        "Variación futura (%)",
+    ]
+    ui.download("Descargar predicciones", test, f"{name}-prueba")
 
 
-def get_ai_decision(signal, has_position):
-    if signal == 1:
-        return "COMPRAR"
-    if signal == -1 and has_position:
-        return "VENDER"
-    if signal == -1:
-        return "ESPERAR (SIN POSICIÓN PARA VENDER)"
-    return "ESPERAR"
-
-
-st.sidebar.header("Panel de control")
-asset_name = st.sidebar.selectbox("Selecciona la criptomoneda", list(ASSET_OPTIONS.keys()))
-selected_ticker = ASSET_OPTIONS[asset_name]
-prediction_days = st.sidebar.slider("Días hacia el futuro a predecir", 1, 7, 1)
-
-if st.sidebar.button("Actualizar datos ahora"):
-    st.cache_data.clear()
-
-ensure_session_state()
-if selected_ticker not in st.session_state.portfolio_units:
-    st.session_state.portfolio_units[selected_ticker] = 0.0
-
-with st.spinner("Descargando datos y entrenando el modelo..."):
-    analysis = analyze_market(selected_ticker, prediction_days)
-
-if analysis["error"]:
-    st.error(analysis["error"])
-    st.stop()
-
-latest_price = analysis["latest_price"]
-current_units = st.session_state.portfolio_units[selected_ticker]
-has_position = current_units > 0
-ai_decision = get_ai_decision(analysis["latest_signal"], has_position)
-
-st.sidebar.subheader("Cartera (simulación)")
-quantity = st.sidebar.number_input(
-    "Cantidad para registrar (unidades)", min_value=0.0, value=0.01, step=0.01, format="%.4f"
-)
-
-buy_col, sell_col = st.sidebar.columns(2)
-if buy_col.button("Registrar compra", use_container_width=True):
-    if quantity <= 0:
-        st.sidebar.error("La cantidad debe ser mayor que cero.")
-    else:
-        st.session_state.portfolio_units[selected_ticker] += float(quantity)
-        register_trade(selected_ticker, "COMPRA", quantity, latest_price)
-        st.sidebar.success("Compra registrada.")
-
-if sell_col.button("Registrar venta", use_container_width=True):
-    if quantity <= 0:
-        st.sidebar.error("La cantidad debe ser mayor que cero.")
-    elif quantity <= st.session_state.portfolio_units[selected_ticker]:
-        st.session_state.portfolio_units[selected_ticker] -= float(quantity)
-        register_trade(selected_ticker, "VENTA", quantity, latest_price)
-        st.sidebar.success("Venta registrada.")
-    else:
-        st.sidebar.error("No puedes vender más unidades de las que tienes en cartera.")
-
-current_units = st.session_state.portfolio_units[selected_ticker]
-st.sidebar.caption(f"Unidades actuales de {asset_name}: {current_units:.4f}")
-
-metric_cols = st.columns(4)
-metric_cols[0].metric(f"Precio actual {asset_name}", f"${latest_price:,.4f}")
-metric_cols[1].metric("Precisión test", f"{analysis['accuracy']:.2f}%")
-metric_cols[2].metric("Base simple", f"{analysis['baseline_accuracy']:.2f}%")
-metric_cols[3].metric("Decisión de la IA", ai_decision)
-
-st.caption(
-    f"Último dato disponible: {analysis['latest_date']} | "
-    f"Posición actual en {asset_name}: {current_units:.4f} unidades"
-)
-
-if st.session_state.trade_history:
-    st.subheader("Historial de operaciones (sesión)")
-    history_df = pd.DataFrame(st.session_state.trade_history).tail(10)
-    st.dataframe(history_df, use_container_width=True)
-
-st.subheader(f"Gráfico histórico y señales ({asset_name})")
-plot_data = analysis["signals"].iloc[-365:].copy()
-buy_points = plot_data[plot_data["signal"] == 1]
-sell_points = plot_data[plot_data["signal"] == -1]
-
-fig, ax = plt.subplots(figsize=(12, 5))
-ax.plot(plot_data.index, plot_data["price"], label=f"Precio {asset_name}", color="black", alpha=0.75)
-ax.plot(plot_data.index, plot_data["ma_30"], label="Media 30 días", color="blue", alpha=0.45, linestyle="--")
-ax.plot(plot_data.index, plot_data["ma_90"], label="Media 90 días", color="orange", alpha=0.45, linestyle="--")
-ax.scatter(buy_points.index, buy_points["price"], label="Señal comprar", color="green", marker="^", s=55)
-ax.scatter(sell_points.index, sell_points["price"], label="Señal vender", color="red", marker="v", s=55)
-ax.set_title(f"Evolución del precio de {asset_name} e indicadores")
-ax.legend()
-ax.grid(True, alpha=0.3)
-st.pyplot(fig)
-plt.close(fig)
-
-with st.expander("Evaluación del modelo"):
+def backtest(result, days, fees, name):
+    st.subheader("Estrategia frente al mercado")
     st.write(
-        "La evaluación usa el 20% final de los datos como test, respetando el orden temporal. "
-        "La base simple predice siempre la clase más común del entrenamiento."
+        f"Simulación desde el {short_date(result['test_start'])} hasta el "
+        f"{short_date(result['equity'].index[-1])}. Ambas curvas parten de 100 antes de costes."
     )
+    trades = result["trades"]
+    ui.cards(
+        (
+            "Estrategia",
+            ui.percent(result["strategy_return"]),
+            "Neta de comisiones",
+            ui.tone(result["strategy_return"]),
+        ),
+        (
+            "Mercado",
+            ui.percent(result["market_return"]),
+            "Comprar y mantener, bruto",
+            ui.tone(result["market_return"]),
+        ),
+        (
+            "Caída máxima",
+            ui.percent(result["max_drawdown"]),
+            "Desde un máximo previo",
+            ui.tone(result["max_drawdown"]),
+        ),
+        ("Operaciones", str(len(trades)), f"Posiciones de {days}", ""),
+    )
+    ui.plot(equity_chart(result["equity"]), "equity")
+    st.caption(
+        f"Cada compra invierte todo el capital al cierre de la señal y se liquida tras {days}. "
+        f"Se descuenta un {ui.number(fees / 100)} % por lado. No se solapan operaciones ni "
+        "se abren cortos. Se supone ejecución al mismo cierre, sin deslizamiento."
+    )
+    if trades.empty:
+        st.info(
+            "El modelo no abrió ninguna posición durante este periodo. El capital se mantuvo en efectivo."
+        )
+    else:
+        table = trades.copy()
+        table.columns = ["Entrada", "Salida", "Compra (USD)", "Venta (USD)", "Resultado neto (%)"]
+        with st.expander("Operaciones simuladas"):
+            st.dataframe(table.round(4), hide_index=True, width="stretch")
+        ui.download("Descargar operaciones", table, f"{name}-{fees}pb-backtest")
 
-    eval_cols = st.columns(4)
-    eval_cols[0].metric("Filas de entrenamiento", analysis["training_rows"] - analysis["test_rows"])
-    eval_cols[1].metric("Filas de test", analysis["test_rows"])
-    eval_cols[2].metric("Señales compra test", analysis["buy_signals"])
-    eval_cols[3].metric("Señales venta test", analysis["sell_signals"])
 
-    st.write("Métricas por clase")
-    st.dataframe(analysis["report_df"].round(3), use_container_width=True)
+def record(portfolio, ticker, price, action, price_date):
+    try:
+        portfolio.trade(ticker, action, st.session_state.quantity, price, price_date=price_date)
+        st.session_state.receipt = (True, f"{action.capitalize()} de {ticker} registrada.")
+    except ValueError as exc:
+        st.session_state.receipt = (False, str(exc))
 
-    st.write("Matriz de confusión")
-    st.dataframe(analysis["confusion_df"], use_container_width=True)
 
-with st.expander("Backtest básico"):
-    st.write("Backtest simple calculado sobre el tramo de test.")
-    backtest_cols = st.columns(2)
-    backtest_cols[0].metric("Retorno estrategia", f"{analysis['strategy_return']:.2f}%")
-    backtest_cols[1].metric("Retorno mercado", f"{analysis['market_return']:.2f}%")
+def wallet(portfolio, position, ticker, price, source, price_date):
+    symbol = ticker.split("-")[0]
+    st.subheader(f"Mi posición en {symbol}")
+    st.caption(
+        f"Cartera de sesión · {source}. Las compras y ventas se simulan al último cierre, "
+        "sin comisiones ni límite de efectivo. Al recargar la página se pierde el historial."
+    )
+    ui.cards(
+        ("Unidades", ui.number(position["units"], 8).rstrip("0").rstrip(","), symbol, ""),
+        (
+            "Valor de mercado",
+            ui.usd(position["market_value"]),
+            f"Coste medio {ui.usd(position['average_cost'])}",
+            "",
+        ),
+        (
+            "Resultado pendiente",
+            ui.usd(position["unrealized_pnl"]),
+            "Posición abierta",
+            ui.tone(position["unrealized_pnl"]),
+        ),
+        (
+            "Resultado realizado",
+            ui.usd(position["realized_pnl"]),
+            "Ventas acumuladas",
+            ui.tone(position["realized_pnl"]),
+        ),
+    )
+    with st.form("trade"):
+        st.number_input(
+            "Unidades de la operación",
+            min_value=0.0,
+            value=0.01,
+            step=0.01,
+            format="%.8f",
+            key="quantity",
+        )
+        with st.container(horizontal=True):
+            for action in ("COMPRA", "VENTA"):
+                st.form_submit_button(
+                    f"Registrar {action.lower()}",
+                    on_click=record,
+                    args=(portfolio, ticker, price, action, price_date),
+                    type="primary" if action == "COMPRA" else "secondary",
+                )
+    if receipt := st.session_state.pop("receipt", None):
+        (st.success if receipt[0] else st.error)(receipt[1])
+    if portfolio.history:
+        st.subheader("Historial de la sesión")
+        history = pd.DataFrame(portfolio.history)
+        st.dataframe(history.iloc[::-1], hide_index=True, width="stretch")
+        ui.download("Descargar historial", history, f"cartera-{source.lower().replace(' ', '-')}")
+
+
+def main():
+    st.set_page_config(page_title="FinanceIA · Mercados", layout="wide")
+    st.html(Path(__file__).parent / "financeia" / "style.css")
+    with st.sidebar:
+        source, asset, ticker, horizon, fees, cutoff = settings()
+    demo = source == "Demo"
+    try:
+        with st.spinner("Preparando los cierres y evaluando el modelo…"):
+            data = demo_data(ticker) if demo else cached_prices(ticker)
+            if cutoff:
+                data = data.loc[: pd.Timestamp(cutoff)]
+            result = cached_analysis(data, horizon, fees)
+    except (RuntimeError, ValueError) as exc:
+        st.error(str(exc))
+        if not demo:
+            st.info(
+                "Prueba a actualizar los precios o elige Demo en la barra lateral para seguir sin conexión."
+            )
+        st.stop()
+
+    wallet_name = "Demo 2025" if cutoff else source
+    portfolio = st.session_state.setdefault(f"wallet_{wallet_name}", Portfolio())
+    position = portfolio.position(ticker, result["latest_price"])
+    last = data.index[-1]
+    days = duration(horizon)
+    name = f"{'demo' if demo else 'yahoo'}-{ticker}-{horizon}d-{last.date()}"
+    ui.introduction(asset, ticker, demo, last)
+    if discarded := data.attrs.get("discarded_rows"):
+        st.warning(
+            f"Hay huecos en la serie. Se han excluido {discarded} cierres anteriores al último hueco."
+        )
+    if not demo and (pd.Timestamp.now(tz="UTC").date() - last.date()).days > 1:
+        st.warning(
+            "El proveedor aún no ha publicado el último cierre diario. Revisa la fecha de los datos."
+        )
+    with st.sidebar:
+        st.html('<div class="fi-kicker">SERIE DIARIA</div>')
+        st.caption(f"{len(data)} cierres · {short_date(data.index[0])} – {short_date(last)}")
+        prices = data.reset_index()
+        prices.columns = ["Fecha", "Cierre (USD)"]
+        ui.download("Descargar precios", prices, f"{name}-precios")
+
+    tabs = st.tabs(
+        [
+            ":material/show_chart: Mercado",
+            ":material/psychology: Modelo",
+            ":material/query_stats: Backtest",
+            ":material/account_balance_wallet: Cartera",
+        ],
+        key="tabs",
+    )
+    with tabs[0]:
+        market(result, days, position["units"], horizon)
+    with tabs[1]:
+        evaluation(result, horizon, name)
+    with tabs[2]:
+        backtest(result, days, fees, name)
+    with tabs[3]:
+        wallet(
+            portfolio, position, ticker, result["latest_price"], wallet_name, result["latest_date"]
+        )
+
+
+if __name__ == "__main__":
+    main()
